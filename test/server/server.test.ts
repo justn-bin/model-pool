@@ -15,6 +15,10 @@ describe("gateway server", () => {
 
       expect(response.status).toBe(200);
       expect(body.data).toEqual([
+        { id: "modelpool/free", object: "model", created: 0, owned_by: "modelpool/router" },
+        { id: "modelpool/fast", object: "model", created: 0, owned_by: "modelpool/router" },
+        { id: "modelpool/balanced", object: "model", created: 0, owned_by: "modelpool/router" },
+        { id: "modelpool/capable", object: "model", created: 0, owned_by: "modelpool/router" },
         { id: "mock-chat", object: "model", created: 0, owned_by: "modelpool/ollama" },
       ]);
     });
@@ -128,6 +132,17 @@ describe("gateway server", () => {
     });
   });
 
+  it("keeps Anthropic-compatible endpoints unsupported in v0.2", async () => {
+    await withServer(async (baseUrl) => {
+      const response = await postJson(`${baseUrl}/anthropic/messages`, { model: "mock-chat", messages: [] });
+      const body = await response.json() as { error: { code: string; message: string } };
+
+      expect(response.status).toBe(501);
+      expect(body.error.code).toBe("NOT_IMPLEMENTED");
+      expect(body.error.message).toContain("Endpoint POST /anthropic/messages is not implemented");
+    });
+  });
+
   it("returns normalized 501 for unsupported OpenAI endpoints", async () => {
     await withServer(async (baseUrl) => {
       const response = await postJson(`${baseUrl}/v1/embeddings`, { input: "hello", model: "mock-embedding" });
@@ -141,12 +156,14 @@ describe("gateway server", () => {
 
   it("exposes status, route explain, and policy check endpoints", async () => {
     await withServer(async (baseUrl) => {
-      const status = await (await fetch(`${baseUrl}/v1/modelpool/status`)).json() as { status: string; providers: Array<{ providerId: string; status: string }> };
+      const status = await (await fetch(`${baseUrl}/v1/modelpool/status`)).json() as { status: string; providers: Array<{ providerId: string; status: string }>; routes: Record<string, unknown>; health: unknown[] };
       const explain = await (await postJson(`${baseUrl}/v1/modelpool/route/explain`, { model: "mock-chat" })).json() as { eligibleCandidates: Array<{ providerId: string }> };
       const policy = await (await postJson(`${baseUrl}/v1/modelpool/policy/check`, { model: "mock-chat" })).json() as { allowed: boolean };
 
       expect(status.status).toBe("ok");
       expect(status.providers).toEqual([expect.objectContaining({ providerId: "ollama", status: "ready" })]);
+      expect(Object.keys(status.routes)).toEqual(["modelpool/free", "modelpool/fast", "modelpool/balanced", "modelpool/capable"]);
+      expect(status.health).toEqual(expect.any(Array));
       expect(explain.eligibleCandidates).toEqual([expect.objectContaining({ providerId: "ollama" })]);
       expect(policy.allowed).toBe(true);
     });

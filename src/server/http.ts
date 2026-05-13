@@ -1,8 +1,8 @@
 import http from "node:http";
 import { loadConfig } from "../config/index.js";
 import type { ConfigCliOverrides, LoadedConfig, LoadConfigOptions } from "../config/index.js";
-import { NormalizedProviderError, RouteError, routeChat, selectPolicyCandidates } from "../core/index.js";
-import type { PrivacyClass } from "../core/index.js";
+import { NormalizedProviderError, RouteError, eligibleScoredCandidates, listVirtualRouteModels, routeChat, routeOptionsForModel, scorePolicyCandidates, selectPolicyCandidates } from "../core/index.js";
+import type { PrivacyClass, ScoredRouteCandidate } from "../core/index.js";
 import { SQLiteLedgerStore } from "../ledger/index.js";
 import { redactSecrets } from "../scanner/secretScanner.js";
 import { gatewayError } from "./errors.js";
@@ -90,7 +90,7 @@ async function handleGatewayRequest(options: {
         request: normalizedRequest,
         ledger,
         requiredCapabilities: ["chat"],
-        ...modelRouteOptions(normalizedRequest.model),
+        ...routeOptionsForModel(normalizedRequest.model),
         ...(privacy ? { privacy } : {}),
       });
 
@@ -124,10 +124,17 @@ async function handleGatewayRequest(options: {
   }
 
   if (request.method === "GET" && url.pathname === "/v1/modelpool/status") {
+    const ledger = await SQLiteLedgerStore.open({
+      path: loaded.config.ledgerPath,
+      ...(gateway.cwd !== undefined ? { cwd: gateway.cwd } : {}),
+      ...(gateway.env !== undefined ? { env: gateway.env } : {}),
+    });
     const providerStatuses = await Promise.all(Object.entries(providers).map(async ([providerId, provider]) => ({
       providerId,
       ...(provider ? await provider.getState() : { status: "unavailable" as const, checkedAt: new Date(), message: "Provider is not registered" }),
     })));
+    const health = ledger.getRouteHealth();
+    await ledger.close();
 
     return {
       status: 200,
@@ -140,6 +147,9 @@ async function handleGatewayRequest(options: {
           ...provider,
           checkedAt: provider.checkedAt.toISOString(),
         })),
+        routes: Object.fromEntries(listVirtualRouteModels(loaded.config).map((model) => [model.id, { available: true }])),
+        health,
+        cooldowns: activeCooldowns(health, new Date()),
       },
     };
   }
@@ -148,14 +158,35 @@ async function handleGatewayRequest(options: {
     const body = await readJson(request);
     const model = readString(body, "model") ?? loaded.config.profiles[loaded.config.routing.defaultProfile]?.model;
     const privacy = readPrivacy(body) ?? loaded.config.privacy.sensitivity;
-    const selection = selectPolicyCandidates({
-      config: loaded.config,
-      ...modelRouteOptions(model),
-      privacy,
-      requiredCapabilities: ["chat"],
+    const routeOptions = routeOptionsForModel(model);
+    const ledger = await SQLiteLedgerStore.open({
+      path: loaded.config.ledgerPath,
+      ...(gateway.cwd !== undefined ? { cwd: gateway.cwd } : {}),
+      ...(gateway.env !== undefined ? { env: gateway.env } : {}),
     });
+    try {
+      const selection = selectPolicyCandidates({
+        config: loaded.config,
+        ...routeOptions,
+        ...(routeOptions.routeGroup ? { profileBehavior: routeOptions.routeGroup } : {}),
+        privacy,
+        requiredCapabilities: ["chat"],
+      });
+      const candidates = scorePolicyCandidates(selection.candidates, {
+        routeGroup: routeOptions.routeGroup ?? "free",
+        routeHealth: ledger.getRouteHealth(),
+        privacy: selection.privacy,
+      });
 
-    return { status: 200, body: selection };
+      return { status: 200, body: {
+        ...selection,
+        candidates: toPolicyExplainCandidates(candidates),
+        eligibleCandidates: toPolicyExplainCandidates(eligibleScoredCandidates(candidates)),
+        blockedCandidates: toPolicyExplainCandidates(candidates.filter((candidate) => !candidate.eligible)),
+      } };
+    } finally {
+      await ledger.close();
+    }
   }
 
   if (request.method === "POST" && url.pathname === "/v1/modelpool/policy/check") {
@@ -164,9 +195,11 @@ async function handleGatewayRequest(options: {
     const requestedPrivacy = readPrivacy(body) ?? loaded.config.privacy.sensitivity;
     const privacy: PrivacyClass = scanned.findings.length > 0 ? "secret" : requestedPrivacy;
     const model = readString(body, "model") ?? loaded.config.profiles[loaded.config.routing.defaultProfile]?.model;
+    const routeOptions = routeOptionsForModel(model);
     const selection = selectPolicyCandidates({
       config: loaded.config,
-      ...modelRouteOptions(model),
+      ...routeOptions,
+      ...(routeOptions.routeGroup ? { profileBehavior: routeOptions.routeGroup } : {}),
       privacy,
       requiredCapabilities: ["chat"],
     });
@@ -237,17 +270,21 @@ function toLoadConfigOptions(options: GatewayServerOptions): LoadConfigOptions {
   };
 }
 
-function modelRouteOptions(model: string | undefined) {
-  if (!model || model.startsWith("modelpool/")) {
-    return { exactModel: false } as const;
-  }
-
-  return { requestedModel: model, exactModel: true } as const;
-}
-
 function readString(body: Record<string, unknown>, key: string) {
   const value = body[key];
   return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+function toPolicyExplainCandidates(candidates: readonly ScoredRouteCandidate[]) {
+  return candidates.map((candidate) => ({
+    providerId: candidate.providerId,
+    ...(candidate.modelId ? { modelId: candidate.modelId } : {}),
+    eligible: candidate.eligible,
+    blockReasons: candidate.reasons,
+    reasons: candidate.reasons,
+    score: candidate.score,
+    sourceIndex: candidate.sourceIndex,
+  }));
 }
 
 function readPrivacy(body: Record<string, unknown>): PrivacyClass | undefined {
@@ -262,6 +299,17 @@ function readPrivacy(body: Record<string, unknown>): PrivacyClass | undefined {
 function scanPolicyContent(body: Record<string, unknown>) {
   const content = policyContent(body).join("\n");
   return redactSecrets(content);
+}
+
+function activeCooldowns(rows: readonly { readonly cooldown_until: string | null }[], now: Date) {
+  return rows.filter((row) => {
+    if (!row.cooldown_until) {
+      return false;
+    }
+
+    const cooldownUntil = new Date(row.cooldown_until);
+    return !Number.isNaN(cooldownUntil.getTime()) && cooldownUntil.getTime() > now.getTime();
+  });
 }
 
 function policyContent(body: Record<string, unknown>): readonly string[] {
