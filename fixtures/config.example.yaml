@@ -1,0 +1,42 @@
+ledgerPath: .modelpool/ledger.sqlite
+server:
+  port: 4545
+providers:
+  opencode:
+    enabled: false
+    apiKey: ${OPENCODE_API_KEY}
+    models: []
+  groq:
+    enabled: true
+    apiKey: ${GROQ_API_KEY}
+    models:
+      - llama-3.3-70b-versatile
+  ollama:
+    enabled: true
+    baseUrl: http://127.0.0.1:11434
+    models:
+      - llama3.2
+profiles:
+  default:
+    description: Local-first profile with cloud fallback
+    providers:
+      - ollama
+      - groq
+    model: llama3.2
+    fallbackModels:
+      - llama-3.3-70b-versatile
+routing:
+  defaultProfile: default
+  maxAttempts: 3
+privacy:
+  sensitivity: private
+  allowLogging: false
+modelRegistry:
+  - id: llama3.2
+    provider: ollama
+    capabilities:
+      - chat
+  - id: llama-3.3-70b-versatile
+    provider: groq
+    capabilities:
+      - chat

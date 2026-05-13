@@ -1,0 +1,8 @@
+providers:
+  groq:
+    enabled: true
+    apiKey: ${GROQ_API_KEY}
+profiles:
+  default:
+    providers:
+      - groq

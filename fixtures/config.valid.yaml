@@ -1,0 +1,29 @@
+ledgerPath: .modelpool/from-file.sqlite
+server:
+  port: 4000
+providers:
+  groq:
+    enabled: true
+    apiKey: ${GROQ_API_KEY}
+    models:
+      - llama-3.3-70b-versatile
+  ollama:
+    enabled: true
+    baseUrl: http://127.0.0.1:11434
+    models:
+      - llama3.2
+profiles:
+  default:
+    providers:
+      - groq
+    model: llama-3.3-70b-versatile
+routing:
+  defaultProfile: default
+  maxAttempts: 2
+privacy:
+  sensitivity: sensitive
+modelRegistry:
+  - id: llama-3.3-70b-versatile
+    provider: groq
+    capabilities:
+      - chat

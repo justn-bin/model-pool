@@ -1,0 +1,7 @@
+providers:
+  anthropic:
+    enabled: true
+profiles:
+  default:
+    providers:
+      - ollama
