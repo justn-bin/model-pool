@@ -245,7 +245,7 @@ export class GroqProvider implements ProviderAdapter {
         code: "RATE_LIMIT",
         statusCode: 429,
         message: "Groq rate limit was reached",
-        metadata: cooldown,
+        ...(cooldown ? { metadata: cooldown } : {}),
       });
     }
 
@@ -348,12 +348,15 @@ function toGroqChatBody(request: NormalizedChatRequest) {
 }
 
 function parseRetryAfter(value: string | null) {
-  const fallbackMs = 1_000;
   const now = Date.now();
   const seconds = value ? Number(value) : Number.NaN;
   const cooldownMs = Number.isFinite(seconds)
     ? Math.max(0, Math.ceil(seconds * 1_000))
-    : parseRetryAfterDate(value, now) ?? fallbackMs;
+    : parseRetryAfterDate(value, now);
+
+  if (cooldownMs === undefined) {
+    return undefined;
+  }
 
   return {
     cooldownMs,

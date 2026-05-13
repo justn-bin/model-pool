@@ -42,28 +42,59 @@ export function normalizeProviderError(providerId: string, error: unknown) {
   }
 
   const message = error instanceof Error ? error.message : "Provider request failed";
-  const code = inferProviderErrorCode(error);
+  const statusCode = readStatusCode(error);
+  const code = inferProviderErrorCode(error, message, statusCode);
 
   return createProviderError({
     providerId,
     code,
     message,
+    ...(statusCode !== undefined ? { statusCode } : {}),
     cause: error,
   });
 }
 
-function inferProviderErrorCode(error: unknown): NormalizedProviderErrorCode {
-  if (isAbortError(error) || isTimeoutError(error)) {
+function inferProviderErrorCode(error: unknown, message: string, statusCode: number | undefined): NormalizedProviderErrorCode {
+  if (statusCode === 429) {
+    return "RATE_LIMIT";
+  }
+
+  if (statusCode === 402) {
+    return "QUOTA_EXCEEDED";
+  }
+
+  if (/\b(rate limit|too many requests)\b/i.test(message)) {
+    return "RATE_LIMIT";
+  }
+
+  if (/\b(quota|insufficient credits|payment required)\b/i.test(message)) {
+    return "QUOTA_EXCEEDED";
+  }
+
+  if (isAbortError(error) || isTimeoutError(message)) {
     return "TIMEOUT";
   }
 
   return "UNKNOWN";
 }
 
+function readStatusCode(error: unknown) {
+  if (!isRecord(error)) {
+    return undefined;
+  }
+
+  const statusCode = error.statusCode ?? error.status;
+  return typeof statusCode === "number" && Number.isInteger(statusCode) ? statusCode : undefined;
+}
+
 function isAbortError(error: unknown) {
   return error instanceof Error && error.name === "AbortError";
 }
 
-function isTimeoutError(error: unknown) {
-  return error instanceof Error && /\b(timeout|timed out)\b/i.test(error.message);
+function isTimeoutError(message: string) {
+  return /\b(timeout|timed out)\b/i.test(message);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
 }

@@ -213,7 +213,7 @@ export class OpenAICompatibleClient {
         statusCode: 429,
         message: quotaExceeded ? `${this.label} quota was exceeded` : `${this.label} rate limit was reached`,
         retryable: !quotaExceeded,
-        metadata: cooldown,
+        ...(cooldown ? { metadata: cooldown } : {}),
       });
     }
 
@@ -312,12 +312,15 @@ export function toOpenAICompatibleChatBody(request: NormalizedChatRequest) {
 }
 
 export function parseRetryAfter(value: string | null) {
-  const fallbackMs = 1_000;
   const now = Date.now();
   const seconds = value ? Number(value) : Number.NaN;
   const cooldownMs = Number.isFinite(seconds)
     ? Math.max(0, Math.ceil(seconds * 1_000))
-    : parseRetryAfterDate(value, now) ?? fallbackMs;
+    : parseRetryAfterDate(value, now);
+
+  if (cooldownMs === undefined) {
+    return undefined;
+  }
 
   return {
     cooldownMs,

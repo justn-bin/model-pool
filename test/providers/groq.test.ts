@@ -164,6 +164,27 @@ describe("GroqProvider", () => {
     expect(calls).toBe(2);
   });
 
+  it("leaves cooldown metadata absent when 429 has no Retry-After", async () => {
+    const provider = new GroqProvider({
+      apiKey: "test",
+      fetch: async () => new Response(JSON.stringify({ error: { message: "too many requests" } }), { status: 429 }),
+    });
+
+    try {
+      await provider.chat(request);
+      expect.unreachable("expected provider to reject");
+    } catch (error) {
+      expect(error).toMatchObject({
+        name: "NormalizedProviderError",
+        providerId: "groq",
+        code: "RATE_LIMIT",
+        retryable: true,
+        statusCode: 429,
+      });
+      expect(error).not.toMatchObject({ metadata: expect.any(Object) });
+    }
+  });
+
   it.each([401, 403])("normalizes HTTP %i as non-retryable auth failure", async (status) => {
     const provider = new GroqProvider({
       apiKey: "test",
