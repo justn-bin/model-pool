@@ -1,0 +1,22 @@
+{
+  "id": "chatcmpl-groq-test",
+  "object": "chat.completion",
+  "created": 1778620800,
+  "model": "llama-3.3-70b-versatile",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "Hello from Groq"
+      },
+      "finish_reason": "stop"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 5,
+    "completion_tokens": 4,
+    "total_tokens": 9
+  },
+  "system_fingerprint": "fp_test"
+}
