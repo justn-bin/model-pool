@@ -3,9 +3,13 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
+  "bin": {
+    "modelpool": "dist/src/cli.js"
+  },
   "scripts": {
     "dev": "tsx watch src/cli.ts",
     "start": "node dist/src/cli.js",
+    "modelpool": "node dist/src/cli.js",
     "build": "tsc -p tsconfig.json",
     "lint": "eslint .",
     "typecheck": "tsc -p tsconfig.json --noEmit",

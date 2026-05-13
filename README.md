@@ -15,18 +15,22 @@ ModelPool is designed for AI agents and applications that need to maximize free/
 - Experimental/configurable OpenCode Go/Zen support (v0.1)
 
 ## Quickstart
-1. Install dependencies and initialize config:
+1. Install dependencies and build the local CLI:
    ```sh
    pnpm install
-   modelpool init
+   pnpm build
    ```
-2. Edit `.modelpool/config.yaml` to enable and configure your providers (Groq, Ollama, OpenCode Go/Zen).
-3. Start the gateway server:
+2. Initialize config:
    ```sh
-   modelpool serve --port 4545
+   pnpm modelpool init
+   ```
+3. Edit `.modelpool/config.yaml` to enable and configure your providers (Groq, Ollama, OpenCode Go/Zen).
+4. Start the gateway server:
+   ```sh
+   pnpm modelpool serve --port 4545
    # or use the default port 4545
    ```
-4. Use the OpenAI-compatible API:
+5. Use the OpenAI-compatible API:
    - `POST http://127.0.0.1:4545/v1/chat/completions`
    - `GET  http://127.0.0.1:4545/v1/models`
 
@@ -34,7 +38,7 @@ ModelPool is designed for AI agents and applications that need to maximize free/
 - Main config: `.modelpool/config.yaml`
 - Ledger (usage log): `.modelpool/ledger.sqlite`
 - Override config/ledger paths with `MODELPOOL_CONFIG` and `MODELPOOL_LEDGER` env vars
-- CLI/server commands:
+- CLI/server commands, run locally with `pnpm modelpool ...` after `pnpm build`:
   - `modelpool init [--config path] [--force]`
   - `modelpool serve [--port number] [--config path]`
   - `modelpool run [--model id] [--prompt text] <prompt>`
@@ -80,6 +84,7 @@ The v0.1 scanner is deterministic and regex-based. It detects and redacts .env-s
 
 ## Route Explain
 - Use `modelpool route explain` or `POST /v1/modelpool/route/explain` to see provider selection, fallback reasons, and policy decisions for a given request
+- Use `modelpool/free` as a routing alias when you want ModelPool to choose from the active profile instead of requiring an exact provider model ID
 
 ## Roadmap
 - v0.1: MVP with Ollama, Groq, and experimental OpenCode Go/Zen support
