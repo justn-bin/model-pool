@@ -1,0 +1,29 @@
+ledgerPath: .modelpool/mock-ledger.sqlite
+server:
+  port: 11435
+providers:
+  ollama:
+    enabled: true
+    baseUrl: http://modelpool.mock
+    models:
+      - mock-chat
+profiles:
+  default:
+    description: Mock provider profile for gateway tests
+    providers:
+      - ollama
+    model: mock-chat
+    fallbackModels: []
+routing:
+  defaultProfile: default
+  maxAttempts: 1
+privacy:
+  sensitivity: private
+  allowLogging: false
+modelRegistry:
+  - id: mock-chat
+    name: Mock Chat
+    provider: ollama
+    capabilities:
+      - chat
+    experimental: false
