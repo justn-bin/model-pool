@@ -1,0 +1,15 @@
+{
+  "models": [
+    {
+      "name": "llama3.2:latest",
+      "model": "llama3.2",
+      "modified_at": "2026-05-13T00:00:00Z",
+      "size": 2019393189,
+      "digest": "sha256:test",
+      "details": {
+        "family": "llama",
+        "parameter_size": "3.2B"
+      }
+    }
+  ]
+}
