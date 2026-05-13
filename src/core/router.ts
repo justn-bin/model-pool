@@ -4,6 +4,7 @@ import { normalizeProviderError } from "../providers/base.js";
 import { createRouteExplain } from "./explain.js";
 import type { RouteExplain, RouteExplainEvent } from "./explain.js";
 import { eligibleScoredCandidates, scorePolicyCandidates } from "./scoring.js";
+import type { RouteHealthSnapshot } from "./scoring.js";
 import { NormalizedProviderError } from "./types.js";
 import type {
   NormalizedChatRequest,
@@ -14,11 +15,13 @@ import type {
 } from "./types.js";
 import { selectPolicyCandidates } from "./policy.js";
 import type { PrivacyClass, ProviderPolicyState, RouteProfile } from "./policy.js";
+import type { ModelPoolRouteGroup } from "./routeGroups.js";
 
 export interface RouterLedger {
   logRequest(input: RequestLogInput): unknown;
   recordProviderState(input: ProviderStateInput): unknown;
   getProviderStates?(): readonly LedgerProviderStateSnapshot[];
+  getRouteHealth?(): readonly RouteHealthSnapshot[];
 }
 
 export interface LedgerProviderStateSnapshot {
@@ -35,6 +38,7 @@ export interface RouteChatOptions {
   readonly ledger?: RouterLedger;
   readonly profileName?: string;
   readonly profileBehavior?: RouteProfile;
+  readonly routeGroup?: ModelPoolRouteGroup;
   readonly privacy?: PrivacyClass;
   readonly exactModel?: boolean;
   readonly requestedModel?: string;
@@ -75,12 +79,13 @@ export async function routeChat(options: RouteChatOptions): Promise<RouteChatRes
   const now = options.now ?? new Date();
   const profileName = options.profileName ?? options.config.routing.defaultProfile;
   const task = options.task ?? "chat";
+  const routeGroup = options.routeGroup ?? (options.profileBehavior === "fast" ? "fast" : "free");
   const providerState = mergeProviderState(options.providerState, options.ledger?.getProviderStates?.(), now);
   const requestedModel = options.requestedModel ?? (options.exactModel === false ? undefined : options.request.model);
   const policySelection = selectPolicyCandidates({
     config: options.config,
     profileName,
-    ...(options.profileBehavior ? { profileBehavior: options.profileBehavior } : {}),
+    ...(options.profileBehavior ? { profileBehavior: options.profileBehavior } : routeGroup !== "free" ? { profileBehavior: routeGroup } : {}),
     ...(options.privacy ? { privacy: options.privacy } : {}),
     ...(options.exactModel !== undefined ? { exactModel: options.exactModel } : {}),
     ...(requestedModel ? { requestedModel } : {}),
@@ -90,7 +95,13 @@ export async function routeChat(options: RouteChatOptions): Promise<RouteChatRes
     ...(options.allowRemoteProvidersForPrivate ? { allowRemoteProvidersForPrivate: options.allowRemoteProvidersForPrivate } : {}),
     now,
   });
-  const scoredCandidates = scorePolicyCandidates(policySelection.candidates);
+  const routeHealth = options.ledger?.getRouteHealth?.();
+  const scoredCandidates = scorePolicyCandidates(policySelection.candidates, {
+    routeGroup,
+    ...(routeHealth ? { routeHealth } : {}),
+    privacy: policySelection.privacy,
+    now,
+  });
   const events: RouteExplainEvent[] = blockedEvents(scoredCandidates);
   const eligibleCandidates = eligibleScoredCandidates(scoredCandidates).filter((candidate) => {
     const provider = options.providers[candidate.providerId];
@@ -109,9 +120,14 @@ export async function routeChat(options: RouteChatOptions): Promise<RouteChatRes
   });
   const canFallback = canFallbackForRequest(options, policySelection.exactModel);
   const maxAttempts = Math.min(options.config.routing.maxAttempts, canFallback ? eligibleCandidates.length : Math.min(eligibleCandidates.length, 1));
+  const attemptedCandidates = eligibleCandidates.slice(0, maxAttempts);
   let lastError: NormalizedProviderError | undefined;
 
-  for (const candidate of eligibleCandidates.slice(0, maxAttempts)) {
+  for (let attemptIndex = 0; attemptIndex < attemptedCandidates.length; attemptIndex += 1) {
+    const candidate = attemptedCandidates[attemptIndex];
+    if (!candidate) {
+      continue;
+    }
     const provider = options.providers[candidate.providerId];
     if (!provider || !candidate.modelId) {
       continue;
@@ -175,8 +191,8 @@ export async function routeChat(options: RouteChatOptions): Promise<RouteChatRes
     } catch (error) {
       const normalized = normalizeRouteError(candidate.providerId, error);
       lastError = normalized;
-      const cooldown = readCooldown(normalized.metadata, now);
-      const nextCandidate = eligibleCandidates.find((entry) => entry.sourceIndex > candidate.sourceIndex);
+      const cooldown = readCooldown(normalized, now);
+      const nextCandidate = attemptedCandidates[attemptIndex + 1];
       const fallbackTarget = canFallback && fallbackableCodes.has(normalized.code) ? nextCandidate?.providerId : undefined;
       const userVisibleReason = fallbackTarget
         ? `${candidate.providerId} failed with ${normalized.code}; falling back to ${fallbackTarget}.`
@@ -285,10 +301,11 @@ function normalizeRouteError(providerId: AllowedProviderId, error: unknown) {
   return normalizeProviderError(providerId, error);
 }
 
-function readCooldown(metadata: Readonly<Record<string, unknown>> | undefined, now: Date): {
+function readCooldown(error: NormalizedProviderError, now: Date): {
   readonly cooldownUntil?: Date;
   readonly source: RetryAfterSource;
 } {
+  const metadata = error.metadata;
   const cooldownUntil = metadata?.cooldownUntil;
   if (typeof cooldownUntil === "string") {
     const parsed = new Date(cooldownUntil);
@@ -300,6 +317,10 @@ function readCooldown(metadata: Readonly<Record<string, unknown>> | undefined, n
   const cooldownMs = metadata?.cooldownMs;
   if (typeof cooldownMs === "number" && Number.isFinite(cooldownMs) && cooldownMs >= 0) {
     return { cooldownUntil: new Date(now.getTime() + cooldownMs), source: "metadata" };
+  }
+
+  if (error.code === "RATE_LIMIT" || error.code === "QUOTA_EXCEEDED") {
+    return { cooldownUntil: new Date(now.getTime() + 10 * 60 * 1000), source: "policy" };
   }
 
   return { source: "none" };

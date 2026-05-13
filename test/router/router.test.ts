@@ -6,6 +6,7 @@ import type {
   ProviderState,
   RouterLedger,
 } from "../../src/core/index.js";
+import type { RouteHealthSnapshot } from "../../src/core/scoring.js";
 import type { ModelPoolConfig } from "../../src/config/index.js";
 import type { ProviderStateInput, RequestLogInput } from "../../src/ledger/index.js";
 import { createProviderError } from "../../src/providers/base.js";
@@ -68,7 +69,7 @@ describe("router", () => {
       { provider: "opencode", success: false, errorCode: "QUOTA_EXCEEDED", fallbackTarget: "groq" },
       { provider: "groq", success: true },
     ]);
-    expect(ledger.states[0]).toMatchObject({ provider: "opencode", state: "quota_exceeded" });
+    expect(ledger.states[0]).toMatchObject({ provider: "opencode", state: "cooldown" });
   });
 
   it("fails private route clearly when Ollama is unavailable and remotes are unsafe", async () => {
@@ -124,6 +125,132 @@ describe("router", () => {
       "opencode",
       "ollama",
     ]);
+  });
+
+  it("routes modelpool/fast to the lowest fresh passive p50 latency", async () => {
+    const ledger = new MemoryLedger([
+      health("opencode", "opencode-chat", { p50LatencyMs: 120, lastSuccessAt: "2026-05-13T00:00:00.000Z" }),
+      health("groq", "llama-3.3-70b-versatile", { p50LatencyMs: 300, lastSuccessAt: "2026-05-13T00:00:00.000Z" }),
+      health("ollama", "llama3.2", { p50LatencyMs: 40, lastSuccessAt: "2026-05-13T00:00:00.000Z" }),
+    ]);
+    const ollama = new ScriptedProvider("ollama", [responseFor("ollama", "llama3.2", "fast local")]);
+
+    const result = await routeChat({
+      config: baseConfig,
+      providers: { opencode: new ScriptedProvider("opencode"), groq: new ScriptedProvider("groq"), ollama },
+      request: { ...request, model: "modelpool/fast" },
+      ledger,
+      routeGroup: "fast",
+      exactModel: false,
+      privacy: "public",
+      now: new Date("2026-05-13T00:05:00.000Z"),
+    });
+
+    expect(result.response.providerId).toBe("ollama");
+    expect(ollama.calls[0]?.model).toBe("llama3.2");
+  });
+
+  it("routes modelpool/balanced by weighted success and latency score", async () => {
+    const ledger = new MemoryLedger([
+      health("opencode", "opencode-chat", { successCount: 1, failureCount: 19, p50LatencyMs: 9000, lastSuccessAt: "2026-05-13T00:00:00.000Z" }),
+      health("groq", "llama-3.3-70b-versatile", { successCount: 20, failureCount: 0, p50LatencyMs: 100, lastSuccessAt: "2026-05-13T00:00:00.000Z" }),
+    ]);
+    const groq = new ScriptedProvider("groq", [responseFor("groq", "llama-3.3-70b-versatile", "balanced")]);
+
+    const result = await routeChat({
+      config: baseConfig,
+      providers: { opencode: new ScriptedProvider("opencode"), groq, ollama: new ScriptedProvider("ollama") },
+      request: { ...request, model: "modelpool/balanced" },
+      ledger,
+      routeGroup: "balanced",
+      exactModel: false,
+      privacy: "public",
+      now: new Date("2026-05-13T00:05:00.000Z"),
+    });
+
+    expect(result.response.providerId).toBe("groq");
+  });
+
+  it("routes modelpool/capable by curated rank with cooldown fallback", async () => {
+    const ledger = new MemoryLedger([
+      health("opencode", "opencode-chat", { cooldownUntil: "2026-05-13T00:10:00.000Z", errorCode: "RATE_LIMIT" }),
+    ]);
+    const groq = new ScriptedProvider("groq", [responseFor("groq", "llama-3.3-70b-versatile", "capable")]);
+
+    const result = await routeChat({
+      config: baseConfig,
+      providers: { opencode: new ScriptedProvider("opencode"), groq, ollama: new ScriptedProvider("ollama") },
+      request: { ...request, model: "modelpool/capable" },
+      ledger,
+      routeGroup: "capable",
+      exactModel: false,
+      privacy: "public",
+      now: new Date("2026-05-13T00:00:00.000Z"),
+    });
+
+    expect(result.response.providerId).toBe("groq");
+    expect(result.explain.events).toEqual(expect.arrayContaining([
+      expect.objectContaining({ providerId: "opencode", code: "PROVIDER_ON_COOLDOWN" }),
+    ]));
+  });
+
+  it("normalizes 429/402 and quota-like messages into default cooldown failures", async () => {
+    const ledger = new MemoryLedger();
+    const statusError = new StatusError("Payment required", 402);
+    const groq = new ScriptedProvider("groq", [statusError]);
+    const opencode = new ScriptedProvider("opencode", [new Error("too many requests")]);
+    const ollama = new ScriptedProvider("ollama", [responseFor("ollama", "llama3.2", "fallback")]);
+
+    const result = await routeChat({
+      config: baseConfig,
+      providers: { opencode, groq, ollama },
+      request,
+      ledger,
+      profileName: "fast",
+      profileBehavior: "fast",
+      privacy: "public",
+      now: new Date("2026-05-13T00:00:00.000Z"),
+    });
+
+    expect(result.response.providerId).toBe("ollama");
+    expect(ledger.requests[0]).toMatchObject({
+      provider: "groq",
+      success: false,
+      errorCode: "QUOTA_EXCEEDED",
+      cooldownUntil: new Date("2026-05-13T00:10:00.000Z"),
+      retryAfterSource: "policy",
+    });
+  });
+
+  it("does not record fallback target outside maxAttempts", async () => {
+    const ledger = new MemoryLedger();
+    const limitedConfig: ModelPoolConfig = {
+      ...baseConfig,
+      routing: { ...baseConfig.routing, maxAttempts: 1 },
+    };
+    const opencode = new ScriptedProvider("opencode", [createProviderError({
+      providerId: "opencode",
+      code: "RATE_LIMIT",
+      message: "OpenCode rate limit was reached",
+    })]);
+
+    await expect(routeChat({
+      config: limitedConfig,
+      providers: { opencode, groq: new ScriptedProvider("groq"), ollama: new ScriptedProvider("ollama") },
+      request,
+      ledger,
+      privacy: "public",
+      now: new Date("2026-05-13T00:00:00.000Z"),
+    })).rejects.toBeInstanceOf(RouteError);
+
+    expect(ledger.requests[0]).toMatchObject({
+      provider: "opencode",
+      success: false,
+      errorCode: "RATE_LIMIT",
+      retryAfterSource: "policy",
+    });
+    expect(ledger.requests[0]?.fallbackTarget).toBeUndefined();
+    expect(ledger.states[0]?.fallbackTarget).toBeUndefined();
   });
 
   it("does not fallback for exact model requests without explicit aliases", async () => {
@@ -261,6 +388,11 @@ class ScriptedProvider implements ProviderAdapter {
 class MemoryLedger implements RouterLedger {
   public readonly requests: RequestLogInput[] = [];
   public readonly states: ProviderStateInput[] = [];
+  private readonly healthRows: RouteHealthSnapshot[];
+
+  public constructor(healthRows: readonly RouteHealthSnapshot[] = []) {
+    this.healthRows = [...healthRows];
+  }
 
   public logRequest(input: RequestLogInput) {
     this.requests.push(input);
@@ -278,6 +410,43 @@ class MemoryLedger implements RouterLedger {
       error_code: state.errorCode ?? null,
     }));
   }
+
+  public getRouteHealth() {
+    return this.healthRows;
+  }
+}
+
+class StatusError extends Error {
+  public constructor(message: string, public readonly statusCode: number) {
+    super(message);
+  }
+}
+
+function health(
+  provider: "opencode" | "groq" | "ollama",
+  model: string,
+  options: {
+    readonly successCount?: number;
+    readonly failureCount?: number;
+    readonly p50LatencyMs?: number;
+    readonly lastSuccessAt?: string;
+    readonly lastFailureAt?: string;
+    readonly cooldownUntil?: string;
+    readonly errorCode?: RouteHealthSnapshot["error_code"];
+  },
+): RouteHealthSnapshot {
+  return {
+    provider,
+    model,
+    success_count: options.successCount ?? 20,
+    failure_count: options.failureCount ?? 0,
+    p50_latency_ms: options.p50LatencyMs ?? null,
+    last_success_at: options.lastSuccessAt ?? null,
+    last_failure_at: options.lastFailureAt ?? null,
+    cooldown_until: options.cooldownUntil ?? null,
+    error_code: options.errorCode ?? null,
+    updated_at: "2026-05-13T00:00:00.000Z",
+  };
 }
 
 function responseFor(providerId: "opencode" | "groq" | "ollama", model: string, content: string): NormalizedChatResponse {

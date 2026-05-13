@@ -3,7 +3,7 @@ import type { NormalizedProviderErrorCode, ProviderCapability, ProviderStatus } 
 
 export type PrivacyClass = "public" | "private" | "sensitive" | "secret";
 
-export type RouteProfile = "free-first" | "fast" | string;
+export type RouteProfile = "free-first" | "fast" | "balanced" | "capable" | string;
 
 export type PolicyBlockReasonCode =
   | "PROVIDER_NOT_CONFIGURED"
@@ -40,7 +40,7 @@ export interface PolicyCandidate {
 export interface PolicySelection {
   readonly privacy: PrivacyClass;
   readonly profileName: string;
-  readonly profileBehavior: "free-first" | "fast" | "private" | "sensitive" | "secret";
+  readonly profileBehavior: "free-first" | "fast" | "balanced" | "capable" | "private" | "sensitive" | "secret";
   readonly exactModel: boolean;
   readonly candidates: readonly PolicyCandidate[];
   readonly eligibleCandidates: readonly PolicyCandidate[];
@@ -172,8 +172,8 @@ export function selectPolicyCandidates(options: SelectPolicyCandidatesOptions): 
 }
 
 function resolveBehavior(profileBehavior: RouteProfile | undefined, privacy: PrivacyClass): PolicySelection["profileBehavior"] {
-  if (profileBehavior === "fast") {
-    return "fast";
+  if (profileBehavior === "fast" || profileBehavior === "balanced" || profileBehavior === "capable") {
+    return profileBehavior;
   }
 
   if (privacy === "public") {
@@ -188,7 +188,7 @@ function orderProviders(behavior: PolicySelection["profileBehavior"]): readonly 
     return fastOrder;
   }
 
-  if (behavior === "free-first") {
+  if (behavior === "free-first" || behavior === "balanced" || behavior === "capable") {
     return publicOrder;
   }
 
