@@ -7,4 +7,6 @@ export type {
   RequestLogInput,
   RequestLogRow,
   RetryAfterSource,
+  RouteHealthRow,
+  UsageSummary,
 } from "./store.js";

@@ -201,6 +201,78 @@ describe("SQLiteLedgerStore", () => {
     await ledger.close();
   });
 
+  it("persists provider+model route health and privacy-safe usage aggregates", async () => {
+    const ledgerPath = await tempLedgerPath("modelpool-ledger-route-health-");
+    const ledger = await SQLiteLedgerStore.open({ path: ledgerPath });
+
+    ledger.logRequest({
+      provider: "groq",
+      model: "llama-3.3-70b-versatile",
+      profile: "fast",
+      task: "chat",
+      sensitivity: "public",
+      success: true,
+      latencyMs: 100,
+      usage: { inputTokens: 1, outputTokens: 2, totalTokens: 3, usageEstimated: false },
+      createdAt: new Date("2026-05-13T00:00:00.000Z"),
+    });
+    ledger.logRequest({
+      provider: "groq",
+      model: "llama-3.3-70b-versatile",
+      profile: "fast",
+      task: "chat",
+      sensitivity: "public",
+      success: false,
+      errorCode: "RATE_LIMIT",
+      latencyMs: 400,
+      cooldownUntil: "2026-05-13T00:10:00.000Z",
+      retryAfterSource: "policy",
+      createdAt: new Date("2026-05-13T00:01:00.000Z"),
+    });
+    ledger.logRequest({
+      provider: "ollama",
+      model: "llama3.2",
+      profile: "fast",
+      task: "chat",
+      sensitivity: "public",
+      success: true,
+      latencyMs: 50,
+      createdAt: new Date("2026-05-13T00:02:00.000Z"),
+    });
+
+    expect(ledger.getRouteHealth()).toEqual([
+      expect.objectContaining({
+        provider: "groq",
+        model: "llama-3.3-70b-versatile",
+        success_count: 1,
+        failure_count: 1,
+        p50_latency_ms: 100,
+        last_success_at: "2026-05-13T00:00:00.000Z",
+        last_failure_at: "2026-05-13T00:01:00.000Z",
+        cooldown_until: "2026-05-13T00:10:00.000Z",
+        error_code: "RATE_LIMIT",
+      }),
+      expect.objectContaining({
+        provider: "ollama",
+        model: "llama3.2",
+        success_count: 1,
+        failure_count: 0,
+        p50_latency_ms: 50,
+      }),
+    ]);
+
+    const usage = ledger.getUsageSummary({ now: new Date("2026-05-13T01:00:00.000Z") });
+    expect(usage).toMatchObject({ requestsTotal: 3, failuresTotal: 1, cooldownsTotal: 1 });
+    expect(usage.byProvider.groq).toEqual({ requests: 2, failures: 1, cooldowns: 1 });
+    expect(usage.byModel["groq/llama-3.3-70b-versatile"]).toEqual({ requests: 2, failures: 1, cooldowns: 1 });
+    await ledger.close();
+
+    const dump = await readFile(ledgerPath, "utf8");
+    expect(dump).not.toContain("Authorization");
+    expect(dump).not.toContain("prompt");
+    expect(dump).not.toContain("completion");
+  });
+
   it("records every supported provider state transition", async () => {
     const ledger = await SQLiteLedgerStore.open({ path: await tempLedgerPath("modelpool-ledger-states-") });
     const states = [

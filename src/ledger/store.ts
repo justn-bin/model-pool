@@ -92,6 +92,35 @@ export type ProviderStateRow = {
   readonly updated_at: string;
 };
 
+export type RouteHealthRow = {
+  readonly provider: AllowedProviderId;
+  readonly model: string;
+  readonly success_count: number;
+  readonly failure_count: number;
+  readonly p50_latency_ms: number | null;
+  readonly last_success_at: string | null;
+  readonly last_failure_at: string | null;
+  readonly cooldown_until: string | null;
+  readonly error_code: NormalizedProviderErrorCode | null;
+  readonly updated_at: string;
+};
+
+export type UsageSummary = {
+  readonly windowHours: number;
+  readonly since: string;
+  readonly requestsTotal: number;
+  readonly failuresTotal: number;
+  readonly cooldownsTotal: number;
+  readonly allTime: {
+    readonly requestsTotal: number;
+    readonly failuresTotal: number;
+    readonly cooldownsTotal: number;
+  };
+  readonly byProvider: Readonly<Record<string, { readonly requests: number; readonly failures: number; readonly cooldowns: number }>>;
+  readonly byModel: Readonly<Record<string, { readonly requests: number; readonly failures: number; readonly cooldowns: number }>>;
+  readonly latency: Readonly<Record<string, { readonly p50LatencyMs: number | null; readonly lastSuccessAt: string | null }>>;
+};
+
 type SqlValue = number | string | Uint8Array | null;
 type SqlRow = Record<string, SqlValue>;
 
@@ -156,6 +185,7 @@ export class SQLiteLedgerStore {
       },
     );
 
+    this.refreshRouteHealth(input.provider, input.model, input.createdAt ?? new Date());
     return this.lastInsertRowId();
   }
 
@@ -197,6 +227,10 @@ export class SQLiteLedgerStore {
         ":updatedAt": (input.updatedAt ?? new Date()).toISOString(),
       },
     );
+
+    if (input.model) {
+      this.refreshRouteHealth(input.provider, input.model, input.updatedAt ?? new Date());
+    }
   }
 
   public getRequestLogs() {
@@ -205,6 +239,38 @@ export class SQLiteLedgerStore {
 
   public getProviderStates() {
     return this.selectAll<ProviderStateRow>("SELECT * FROM provider_state ORDER BY provider ASC");
+  }
+
+  public getRouteHealth() {
+    return this.selectAll<RouteHealthRow>("SELECT * FROM route_health ORDER BY provider ASC, model ASC");
+  }
+
+  public getUsageSummary(options: { readonly now?: Date; readonly windowHours?: number } = {}): UsageSummary {
+    const now = options.now ?? new Date();
+    const windowHours = options.windowHours ?? 24;
+    const since = new Date(now.getTime() - windowHours * 60 * 60 * 1000).toISOString();
+    const windowRows = this.selectAll<RequestLogRow>("SELECT * FROM request_log WHERE created_at >= :since ORDER BY id ASC", { ":since": since });
+    const allRows = this.getRequestLogs();
+    const healthRows = this.getRouteHealth();
+
+    return {
+      windowHours,
+      since,
+      requestsTotal: windowRows.length,
+      failuresTotal: windowRows.filter((row) => row.success === 0).length,
+      cooldownsTotal: windowRows.filter((row) => Boolean(row.cooldown_until)).length,
+      allTime: {
+        requestsTotal: allRows.length,
+        failuresTotal: allRows.filter((row) => row.success === 0).length,
+        cooldownsTotal: allRows.filter((row) => Boolean(row.cooldown_until)).length,
+      },
+      byProvider: aggregateUsage(windowRows, (row) => row.provider),
+      byModel: aggregateUsage(windowRows, (row) => `${row.provider}/${row.model}`),
+      latency: Object.fromEntries(healthRows.map((row) => [
+        `${row.provider}/${row.model}`,
+        { p50LatencyMs: row.p50_latency_ms, lastSuccessAt: row.last_success_at },
+      ])),
+    };
   }
 
   public async flush() {
@@ -265,7 +331,67 @@ export class SQLiteLedgerStore {
         user_visible_reason TEXT,
         updated_at TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS route_health (
+        provider TEXT NOT NULL CHECK (provider IN ('opencode', 'groq', 'ollama')),
+        model TEXT NOT NULL,
+        success_count INTEGER NOT NULL DEFAULT 0 CHECK (success_count >= 0),
+        failure_count INTEGER NOT NULL DEFAULT 0 CHECK (failure_count >= 0),
+        p50_latency_ms INTEGER CHECK (p50_latency_ms IS NULL OR p50_latency_ms >= 0),
+        last_success_at TEXT,
+        last_failure_at TEXT,
+        cooldown_until TEXT,
+        error_code TEXT,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY(provider, model)
+      );
     `);
+  }
+
+  private refreshRouteHealth(provider: AllowedProviderId, model: string, updatedAt: Date) {
+    const rows = this.selectAll<RequestLogRow>(
+      "SELECT * FROM request_log WHERE provider = :provider AND model = :model ORDER BY id ASC",
+      { ":provider": provider, ":model": model },
+    );
+    const successRows = rows.filter((row) => row.success === 1);
+    const failureRows = rows.filter((row) => row.success === 0);
+    const lastSuccess = successRows.at(-1);
+    const lastFailure = failureRows.at(-1);
+    const lastCooldown = rows.filter((row) => row.cooldown_until).at(-1);
+    const latestError = [...failureRows].reverse().find((row) => row.error_code);
+    const recentSuccessLatencies = successRows.slice(-20).map((row) => row.latency_ms).sort((left, right) => left - right);
+    const p50LatencyMs = median(recentSuccessLatencies);
+
+    this.database.run(
+      `INSERT INTO route_health (
+        provider, model, success_count, failure_count, p50_latency_ms, last_success_at,
+        last_failure_at, cooldown_until, error_code, updated_at
+      ) VALUES (
+        :provider, :model, :successCount, :failureCount, :p50LatencyMs, :lastSuccessAt,
+        :lastFailureAt, :cooldownUntil, :errorCode, :updatedAt
+      )
+      ON CONFLICT(provider, model) DO UPDATE SET
+        success_count = excluded.success_count,
+        failure_count = excluded.failure_count,
+        p50_latency_ms = excluded.p50_latency_ms,
+        last_success_at = excluded.last_success_at,
+        last_failure_at = excluded.last_failure_at,
+        cooldown_until = excluded.cooldown_until,
+        error_code = excluded.error_code,
+        updated_at = excluded.updated_at`,
+      {
+        ":provider": provider,
+        ":model": model,
+        ":successCount": successRows.length,
+        ":failureCount": failureRows.length,
+        ":p50LatencyMs": p50LatencyMs,
+        ":lastSuccessAt": lastSuccess?.created_at ?? null,
+        ":lastFailureAt": lastFailure?.created_at ?? null,
+        ":cooldownUntil": lastCooldown?.cooldown_until ?? null,
+        ":errorCode": latestError?.error_code ?? null,
+        ":updatedAt": updatedAt.toISOString(),
+      },
+    );
   }
 
   private lastInsertRowId() {
@@ -273,8 +399,9 @@ export class SQLiteLedgerStore {
     return row.id;
   }
 
-  private selectAll<T extends SqlRow>(sql: string) {
+  private selectAll<T extends SqlRow>(sql: string, params: Readonly<Record<string, SqlValue>> = {}) {
     const statement = this.database.prepare(sql);
+    statement.bind(params);
     const rows: T[] = [];
 
     try {
@@ -318,6 +445,29 @@ const emptyUsage: UsageInfo = {
   totalTokens: 0,
   usageEstimated: false,
 };
+
+function aggregateUsage(rows: readonly RequestLogRow[], keyForRow: (row: RequestLogRow) => string) {
+  const aggregate: Record<string, { requests: number; failures: number; cooldowns: number }> = {};
+  for (const row of rows) {
+    const key = keyForRow(row);
+    const current = aggregate[key] ?? { requests: 0, failures: 0, cooldowns: 0 };
+    aggregate[key] = {
+      requests: current.requests + 1,
+      failures: current.failures + (row.success === 0 ? 1 : 0),
+      cooldowns: current.cooldowns + (row.cooldown_until ? 1 : 0),
+    };
+  }
+
+  return aggregate;
+}
+
+function median(values: readonly number[]) {
+  if (values.length === 0) {
+    return null;
+  }
+
+  return values[Math.floor((values.length - 1) / 2)] ?? null;
+}
 
 async function getSqlModule() {
   sqlModulePromise ??= initSqlJs({ locateFile: () => sqliteWasmPath });
