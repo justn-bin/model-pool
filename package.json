@@ -1,8 +1,12 @@
 {
   "name": "model-pool",
-  "private": true,
-  "version": "0.1.0",
+  "private": false,
+  "version": "0.2.0",
   "type": "module",
+  "files": [
+    "dist/src",
+    "README.md"
+  ],
   "bin": {
     "modelpool": "dist/src/cli.js"
   },
