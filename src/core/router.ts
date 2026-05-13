@@ -76,13 +76,14 @@ export async function routeChat(options: RouteChatOptions): Promise<RouteChatRes
   const profileName = options.profileName ?? options.config.routing.defaultProfile;
   const task = options.task ?? "chat";
   const providerState = mergeProviderState(options.providerState, options.ledger?.getProviderStates?.(), now);
+  const requestedModel = options.requestedModel ?? (options.exactModel === false ? undefined : options.request.model);
   const policySelection = selectPolicyCandidates({
     config: options.config,
     profileName,
     ...(options.profileBehavior ? { profileBehavior: options.profileBehavior } : {}),
     ...(options.privacy ? { privacy: options.privacy } : {}),
     ...(options.exactModel !== undefined ? { exactModel: options.exactModel } : {}),
-    requestedModel: options.requestedModel ?? options.request.model,
+    ...(requestedModel ? { requestedModel } : {}),
     ...(options.equivalentModelAliases ? { equivalentModelAliases: options.equivalentModelAliases } : {}),
     ...(options.requiredCapabilities ? { requiredCapabilities: options.requiredCapabilities } : {}),
     providerState,

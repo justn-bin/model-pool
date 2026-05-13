@@ -90,8 +90,7 @@ async function handleGatewayRequest(options: {
         request: normalizedRequest,
         ledger,
         requiredCapabilities: ["chat"],
-        exactModel: true,
-        requestedModel: normalizedRequest.model,
+        ...modelRouteOptions(normalizedRequest.model),
         ...(privacy ? { privacy } : {}),
       });
 
@@ -151,7 +150,7 @@ async function handleGatewayRequest(options: {
     const privacy = readPrivacy(body) ?? loaded.config.privacy.sensitivity;
     const selection = selectPolicyCandidates({
       config: loaded.config,
-      ...(model ? { requestedModel: model, exactModel: true } : { exactModel: false }),
+      ...modelRouteOptions(model),
       privacy,
       requiredCapabilities: ["chat"],
     });
@@ -167,7 +166,7 @@ async function handleGatewayRequest(options: {
     const model = readString(body, "model") ?? loaded.config.profiles[loaded.config.routing.defaultProfile]?.model;
     const selection = selectPolicyCandidates({
       config: loaded.config,
-      ...(model ? { requestedModel: model, exactModel: true } : { exactModel: false }),
+      ...modelRouteOptions(model),
       privacy,
       requiredCapabilities: ["chat"],
     });
@@ -236,6 +235,14 @@ function toLoadConfigOptions(options: GatewayServerOptions): LoadConfigOptions {
     ...(options.env !== undefined ? { env: options.env } : {}),
     ...(options.cli !== undefined ? { cli: options.cli } : {}),
   };
+}
+
+function modelRouteOptions(model: string | undefined) {
+  if (!model || model.startsWith("modelpool/")) {
+    return { exactModel: false } as const;
+  }
+
+  return { requestedModel: model, exactModel: true } as const;
 }
 
 function readString(body: Record<string, unknown>, key: string) {

@@ -42,6 +42,26 @@ describe("gateway server", () => {
     });
   });
 
+  it("routes modelpool/free alias through the default profile model", async () => {
+    await withServer(async (baseUrl) => {
+      const response = await postJson(`${baseUrl}/v1/chat/completions`, {
+        model: "modelpool/free",
+        messages: [{ role: "user", content: "hello" }],
+      });
+      const body = await response.json() as {
+        model: string;
+        choices: Array<{ message: { content: string } }>;
+        modelpool: { provider: string; route: { selected?: { providerId: string; modelId: string } } };
+      };
+
+      expect(response.status).toBe(200);
+      expect(body.model).toBe("mock-chat");
+      expect(body.choices[0]?.message.content).toBe("mock response from model-pool");
+      expect(body.modelpool.provider).toBe("ollama");
+      expect(body.modelpool.route.selected).toEqual({ providerId: "ollama", modelId: "mock-chat" });
+    });
+  });
+
   it("persists ledger rows for server chat completion route execution", async () => {
     const cwd = await mkdtemp(path.join(os.tmpdir(), "modelpool-server-ledger-"));
     const ledgerPath = path.join(cwd, "chat-ledger.sqlite");
