@@ -27,6 +27,7 @@ export type {
   RouterLedger,
 } from "./router.js";
 export type { ScoredRouteCandidate } from "./scoring.js";
+export type { ModelPoolRouteAlias, ModelPoolRouteGroup, ModelRouteOptions, VirtualRouteModel } from "./routeGroups.js";
 export type {
   PolicyBlockReason,
   PolicyBlockReasonCode,
@@ -42,3 +43,4 @@ export { classifyPrivacy, selectPolicyCandidates } from "./policy.js";
 export { createRouteExplain } from "./explain.js";
 export { RouteError, routeChat } from "./router.js";
 export { eligibleScoredCandidates, scorePolicyCandidates } from "./scoring.js";
+export { MODELPOOL_ROUTE_ALIASES, isModelPoolAlias, isModelPoolNamespace, listVirtualRouteModels, parseRouteGroupAlias, routeOptionsForModel } from "./routeGroups.js";

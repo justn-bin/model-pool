@@ -1,5 +1,5 @@
 import type { ModelPoolConfig } from "../config/index.js";
-import { NormalizedProviderError } from "../core/index.js";
+import { NormalizedProviderError, listVirtualRouteModels } from "../core/index.js";
 import type { ChatMessageRole, NormalizedChatRequest, NormalizedChatResponse } from "../core/index.js";
 import { gatewayError } from "./errors.js";
 
@@ -17,14 +17,17 @@ export interface OpenAIChatRequestBody {
 export function toOpenAIModels(config: ModelPoolConfig) {
   return {
     object: "list",
-    data: config.modelRegistry
-      .filter((model) => config.providers[model.provider]?.enabled)
-      .map((model) => ({
-        id: model.id,
-        object: "model",
-        created: 0,
-        owned_by: `modelpool/${model.provider}`,
-      })),
+    data: [
+      ...listVirtualRouteModels(config),
+      ...config.modelRegistry
+        .filter((model) => config.providers[model.provider]?.enabled)
+        .map((model) => ({
+          id: model.id,
+          object: "model",
+          created: 0,
+          owned_by: `modelpool/${model.provider}`,
+        })),
+    ],
   };
 }
 
