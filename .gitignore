@@ -3,4 +3,5 @@ node_modules
 .modelpool/
 .tmp/
 .sisyphus/
+.research/
 .env
