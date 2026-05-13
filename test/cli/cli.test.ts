@@ -53,7 +53,7 @@ describe("cli", () => {
   });
 
   it("explains routes and reports scan usage through normalized errors", async () => {
-    const explain = await runCli(["route", "explain", "--model", "mock-chat"], { cwd: projectRoot, env: { MODELPOOL_CONFIG: mockConfig } });
+    const explain = await runCli(["route", "explain", "--model", "modelpool/free"], { cwd: projectRoot, env: { MODELPOOL_CONFIG: mockConfig } });
     const scan = await runCli(["scan"], { cwd: projectRoot, env: { MODELPOOL_CONFIG: mockConfig } });
 
     expect(explain.exitCode).toBe(0);
@@ -102,6 +102,21 @@ describe("cli", () => {
     expect(result.exitCode).toBe(0);
     expect(body.response.providerId).toBe("ollama");
     expect(body.response.message.content).toBe("mock response from model-pool");
+  });
+
+  it("routes modelpool/free CLI alias through the default profile model", async () => {
+    const result = await runCli(["run", "--model", "modelpool/free", "hello"], { cwd: projectRoot, env: { MODELPOOL_CONFIG: mockConfig } });
+    const body = JSON.parse(result.output ?? "{}") as {
+      response: { providerId: string; model: string; message: { content: string } };
+      route: { exactModel: boolean; selected?: { providerId: string; modelId: string } };
+    };
+
+    expect(result.exitCode).toBe(0);
+    expect(body.response.providerId).toBe("ollama");
+    expect(body.response.model).toBe("mock-chat");
+    expect(body.response.message.content).toBe("mock response from model-pool");
+    expect(body.route.exactModel).toBe(false);
+    expect(body.route.selected).toEqual({ providerId: "ollama", modelId: "mock-chat" });
   });
 
   it("persists ledger rows for CLI run route execution", async () => {

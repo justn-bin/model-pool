@@ -3,7 +3,7 @@ import path from "node:path";
 import { stringify as stringifyYaml } from "yaml";
 import { defaultConfig, defaultConfigPath, loadConfig } from "../config/index.js";
 import type { ConfigCliOverrides } from "../config/index.js";
-import { routeChat, selectPolicyCandidates } from "../core/index.js";
+import { NormalizedProviderError, RouteError, routeChat, selectPolicyCandidates } from "../core/index.js";
 import type { NormalizedChatRequest, PrivacyClass } from "../core/index.js";
 import { SQLiteLedgerStore } from "../ledger/index.js";
 import { gatewayError } from "../server/errors.js";
@@ -98,7 +98,7 @@ export async function runCli(argv: readonly string[], io: { readonly cwd?: strin
     const model = parsed.options.model ?? loaded.config.profiles[loaded.config.routing.defaultProfile]?.model;
     const selection = selectPolicyCandidates({
       config: loaded.config,
-      ...(model ? { requestedModel: model, exactModel: true } : { exactModel: false }),
+      ...modelRouteOptions(model),
       privacy: parsePrivacy(parsed.options.privacy) ?? loaded.config.privacy.sensitivity,
       requiredCapabilities: ["chat"],
     });
@@ -132,13 +132,12 @@ export async function runCli(argv: readonly string[], io: { readonly cwd?: strin
         request,
         ledger,
         requiredCapabilities: ["chat"],
-        exactModel: true,
-        requestedModel: model,
+        ...modelRouteOptions(model),
         ...(privacy ? { privacy } : {}),
       });
       return { exitCode: 0, output: json({ response: result.response, route: result.explain }) };
     } catch (error) {
-      const response = errorResponse(error);
+      const response = errorResponse(routeErrorToProviderError(error));
       return { exitCode: response.status >= 500 ? 1 : 2, output: json(response.body) };
     } finally {
       await ledger.close();
@@ -214,6 +213,30 @@ function cliOverrides(parsed: ParsedArgs): ConfigCliOverrides {
   };
 }
 
+function modelRouteOptions(model: string | undefined) {
+  if (!model || model.startsWith("modelpool/")) {
+    return { exactModel: false } as const;
+  }
+
+  return { requestedModel: model, exactModel: true } as const;
+}
+
+function routeErrorToProviderError(error: unknown) {
+  if (error instanceof RouteError) {
+    return new NormalizedProviderError({
+      providerId: "modelpool",
+      code: "POLICY_ERROR",
+      message: error.message,
+      statusCode: 400,
+      retryable: false,
+      metadata: { route: error.explain },
+      cause: error,
+    });
+  }
+
+  return error;
+}
+
 function parsePrivacy(value: string | undefined): PrivacyClass | undefined {
   if (value === "public" || value === "private" || value === "sensitive" || value === "secret") {
     return value;
@@ -236,6 +259,6 @@ function helpText() {
     "  models",
     "  doctor",
     "  route explain [--model id] [--privacy public|private|sensitive|secret]",
-    "  scan [file]",
+    "  scan <file>",
   ].join("\n");
 }
