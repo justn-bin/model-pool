@@ -26,12 +26,21 @@
 - **public**: Free/low-cost first
 - **private/sensitive/secret**: Local only unless explicitly allowed
 
-## Fallback and Route Explain
+## Route Groups
+- `modelpool/free` preserves the active profile's free-first behavior
+- `modelpool/fast` uses fresh passive p50 latency from successful routed requests, then falls back to the static order Groq, OpenCode, Ollama
+- `modelpool/balanced` weighs provider priority, recent success rate, and passive latency while excluding cooling-down routes
+- `modelpool/capable` follows a curated capability priority with health fallback
+
+## Fallback, Cooldown, and Usage
 - All fallback decisions are visible via `route explain` (CLI or API)
 - Route explain shows provider selection, fallback reasons, and policy blocks
+- Rate-limit and quota failures create cooldown metadata and never trigger key rotation or quota bypass
+- `modelpool usage --json` reports aggregate metadata only: counts, failures, cooldowns, and latency summaries
 
-## Not Supported in v0.1
+## Not Supported in v0.2
 - Streaming (returns 501 Not Implemented)
+- Anthropic-compatible endpoints (501 Not Implemented)
 - Unsupported OpenAI endpoints (501 Not Implemented)
 - Live provider tests are optional; CI uses mocked providers only
 

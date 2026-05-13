@@ -110,8 +110,17 @@ curl -s http://127.0.0.1:4545/v1/chat/completions \
   -d '{"model":"modelpool/free","messages":[{"role":"user","content":"Reply with exactly: opencode-ok"}],"max_tokens":80,"temperature":0}'
 ```
 
-## Routing Alias
-Use `modelpool/free` when you want ModelPool to choose from the active profile. Use a concrete model ID, such as `llama-3.3-70b-versatile` or `big-pickle`, only when you want exact-model routing.
+## Routing Aliases
+Use a `modelpool/*` route when you want ModelPool to choose from the active profile instead of requiring an exact provider model ID.
+
+- `modelpool/free`: backward-compatible free-first routing through the active profile.
+- `modelpool/fast`: prefers the lowest fresh passive latency; falls back to Groq, OpenCode, then Ollama when no latency history exists.
+- `modelpool/balanced`: weighs provider priority, recent success rate, and passive latency while respecting cooldowns.
+- `modelpool/capable`: uses a curated capability priority with health/cooldown fallback.
+
+Use a concrete model ID, such as `llama-3.3-70b-versatile` or `big-pickle`, only when you want exact-model routing.
+
+`modelpool doctor --probe` is opt-in and can consume provider quota. Without `--probe`, doctor reports configuration and passive health metadata only.
 
 ---
 

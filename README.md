@@ -36,7 +36,7 @@ ModelPool is designed for AI agents and applications that need to maximize free/
      -d '{"model":"modelpool/free","messages":[{"role":"user","content":"Reply with: hello from modelpool"}],"max_tokens":80}'
    ```
 
-`modelpool/free` means "let ModelPool choose from the active profile". Use a concrete provider model ID only when you want exact-model routing.
+`modelpool/free` means "let ModelPool choose from the active profile". v0.2 also exposes `modelpool/fast`, `modelpool/balanced`, and `modelpool/capable` for health-aware route groups. Use a concrete provider model ID only when you want exact-model routing.
 
 ## Fastest Live Setup: Groq
 Use this when you want a cloud live test without running local models.
@@ -175,7 +175,8 @@ Use this when prompts are private/sensitive or you want local-only behavior.
   - `modelpool run [--model id] [--prompt text] <prompt>`
   - `modelpool status`
   - `modelpool models`
-  - `modelpool doctor`
+  - `modelpool doctor [--probe]`
+  - `modelpool usage [--json]`
   - `modelpool route explain [--model id] [--privacy public|private|sensitive|secret]`
   - `modelpool scan <file>`
 
@@ -213,13 +214,16 @@ The v0.1 scanner is deterministic and regex-based. It detects and redacts .env-s
 - Unsupported OpenAI endpoints return 501 Not Implemented
 - Streaming is not supported in v0.1 (returns 501)
 
-## Route Explain
+## Route Explain and Usage
 - Use `modelpool route explain` or `POST /v1/modelpool/route/explain` to see provider selection, fallback reasons, and policy decisions for a given request
-- Use `modelpool/free` as a routing alias when you want ModelPool to choose from the active profile instead of requiring an exact provider model ID
+- Use `modelpool/free`, `modelpool/fast`, `modelpool/balanced`, or `modelpool/capable` when you want ModelPool to choose from the active profile instead of requiring an exact provider model ID
+- Use `modelpool usage --json` for privacy-safe aggregate metadata; prompts, completions, credentials, headers, and request bodies are not stored
+- `modelpool doctor --probe` is opt-in and can consume provider quota; `doctor` without `--probe` reports configuration and passive health only
 
 ## Roadmap
 - v0.1: MVP with Ollama, Groq, and experimental OpenCode Go/Zen support
-- v0.2+: Streaming, expanded provider support, advanced policy/routing, and more
+- v0.2: No-Ink free-first routing UX with route groups, passive health, cooldowns, and usage metadata
+- v0.3+: Streaming, Anthropic-compatible endpoint if useful, expanded provider support if verified, and advanced policy/routing
 
 ## Non-goals & Forbidden Behaviors
 - No OpenRouter, Anthropic, Gemini, Fireworks, DeepInfra, or other non-MVP providers
