@@ -1,0 +1,19 @@
+{
+  "id": "chatcmpl-opencode-test",
+  "model": "configured-opencode-model",
+  "choices": [
+    {
+      "message": {
+        "role": "assistant",
+        "content": "Hello from configured OpenCode"
+      },
+      "finish_reason": "stop"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 3,
+    "completion_tokens": 4,
+    "total_tokens": 7
+  },
+  "system_fingerprint": "fp_configured"
+}
