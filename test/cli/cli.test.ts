@@ -31,7 +31,7 @@ describe("cli", () => {
 
     expect(result.exitCode).toBe(0);
     expect(body.object).toBe("list");
-    expect(body.data.map((model) => model.id)).toEqual(["mock-chat"]);
+    expect(body.data.map((model) => model.id)).toEqual(["modelpool/free", "modelpool/fast", "modelpool/balanced", "modelpool/capable", "mock-chat"]);
   });
 
   it("parses a standalone separator before options", () => {
@@ -44,12 +44,62 @@ describe("cli", () => {
 
   it("reports status and doctor without live provider credentials", async () => {
     const status = await runCli(["status"], { cwd: projectRoot, env: { MODELPOOL_CONFIG: mockConfig } });
-    const doctor = await runCli(["doctor"], { cwd: projectRoot, env: { MODELPOOL_CONFIG: mockConfig } });
+    const doctorConfig = await writeDoctorConfig("http://127.0.0.1:9");
+    const doctor = await runCli(["doctor"], { cwd: projectRoot, env: { MODELPOOL_CONFIG: doctorConfig } });
 
     expect(status.exitCode).toBe(0);
-    expect(JSON.parse(status.output ?? "{}")).toMatchObject({ ok: true, command: "status", defaultProfile: "default" });
+    expect(JSON.parse(status.output ?? "{}")).toMatchObject({
+      ok: true,
+      command: "status",
+      defaultProfile: "default",
+      routes: {
+        "modelpool/free": { available: true },
+        "modelpool/fast": { available: true },
+        "modelpool/balanced": { available: true },
+        "modelpool/capable": { available: true },
+      },
+      health: expect.any(Array),
+      cooldowns: expect.any(Array),
+    });
     expect(doctor.exitCode).toBe(0);
-    expect(JSON.parse(doctor.output ?? "{}")).toMatchObject({ ok: true, command: "doctor" });
+    expect(JSON.parse(doctor.output ?? "{}")).toMatchObject({
+      ok: true,
+      command: "doctor",
+      probe: {
+        enabled: false,
+        defaultEnabled: false,
+        quotaNotice: expect.stringContaining("consume provider quota"),
+        results: [],
+      },
+    });
+  });
+
+  it("runs active doctor probes only when --probe is set", async () => {
+    const configPath = await writeDoctorConfig("http://modelpool.mock");
+    const result = await runCli(["doctor", "--probe", "--json"], { cwd: projectRoot, env: { MODELPOOL_CONFIG: configPath } });
+    const body = JSON.parse(result.output ?? "{}") as {
+      readonly probe: {
+        readonly enabled: boolean;
+        readonly defaultEnabled: boolean;
+        readonly quotaNotice: string;
+        readonly results: Array<{ readonly provider: string; readonly model: string; readonly ok: boolean; readonly latencyMs: number }>;
+      };
+    };
+    const serialized = JSON.stringify(body);
+
+    expect(result.exitCode).toBe(0);
+    expect(body.probe.enabled).toBe(true);
+    expect(body.probe.defaultEnabled).toBe(false);
+    expect(body.probe.quotaNotice).toContain("consume provider quota");
+    expect(body.probe.results).toEqual([
+      expect.objectContaining({ provider: "ollama", model: "mock-chat", ok: true, latencyMs: expect.any(Number) }),
+    ]);
+    expect(serialized).not.toContain("Reply with exactly: ok");
+    expect(serialized).not.toContain("mock response from model-pool");
+
+    const ledger = await SQLiteLedgerStore.open({ path: path.join(path.dirname(configPath), "ledger.sqlite") });
+    expect(ledger.getRequestLogs()).toEqual([]);
+    await ledger.close();
   });
 
   it("explains routes and reports scan usage through normalized errors", async () => {
@@ -117,6 +167,29 @@ describe("cli", () => {
     expect(body.response.message.content).toBe("mock response from model-pool");
     expect(body.route.exactModel).toBe(false);
     expect(body.route.selected).toEqual({ providerId: "ollama", modelId: "mock-chat" });
+  });
+
+  it("reports privacy-safe usage JSON", async () => {
+    const cwd = await mkdtemp(path.join(os.tmpdir(), "modelpool-cli-usage-"));
+    const ledgerPath = path.join(cwd, "usage-ledger.sqlite");
+    const prompt = "usage prompt must not be stored";
+    await runCli(["run", prompt], {
+      cwd: projectRoot,
+      env: { MODELPOOL_CONFIG: mockConfig, MODELPOOL_LEDGER: ledgerPath },
+    });
+
+    const result = await runCli(["usage", "--json"], {
+      cwd: projectRoot,
+      env: { MODELPOOL_CONFIG: mockConfig, MODELPOOL_LEDGER: ledgerPath },
+    });
+    const body = JSON.parse(result.output ?? "{}");
+    const serialized = JSON.stringify(body);
+
+    expect(result.exitCode).toBe(0);
+    expect(body).toMatchObject({ requestsTotal: 1, failuresTotal: 0, cooldownsTotal: 0 });
+    expect(body.byProvider.ollama).toEqual({ requests: 1, failures: 0, cooldowns: 0 });
+    expect(serialized).not.toContain(prompt);
+    expect(serialized).not.toContain("mock response from model-pool");
   });
 
   it("persists ledger rows for CLI run route execution", async () => {
@@ -189,6 +262,28 @@ describe("cli", () => {
     expect(serialized).not.toContain("exampletoken");
   });
 });
+
+async function writeDoctorConfig(baseUrl: string) {
+  const cwd = await mkdtemp(path.join(os.tmpdir(), "modelpool-cli-doctor-"));
+  const configPath = path.join(cwd, "config.yaml");
+  await writeFile(configPath, stringifyYaml({
+    ledgerPath: path.join(cwd, "ledger.sqlite"),
+    server: { port: 4545 },
+    providers: {
+      ollama: { enabled: true, baseUrl, models: ["mock-chat"] },
+    },
+    profiles: {
+      default: { providers: ["ollama"], model: "mock-chat", fallbackModels: [] },
+    },
+    routing: { defaultProfile: "default", maxAttempts: 1 },
+    privacy: { sensitivity: "private", allowLogging: false },
+    modelRegistry: [
+      { id: "mock-chat", provider: "ollama", capabilities: ["chat"], experimental: false },
+    ],
+  }));
+
+  return configPath;
+}
 
 async function writeRemoteEligibleConfig() {
   const cwd = await mkdtemp(path.join(os.tmpdir(), "modelpool-cli-secret-run-"));

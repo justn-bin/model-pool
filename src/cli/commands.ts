@@ -2,10 +2,11 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { stringify as stringifyYaml } from "yaml";
 import { defaultConfig, defaultConfigPath, loadConfig } from "../config/index.js";
-import type { ConfigCliOverrides } from "../config/index.js";
-import { NormalizedProviderError, RouteError, routeChat, selectPolicyCandidates } from "../core/index.js";
-import type { NormalizedChatRequest, PrivacyClass } from "../core/index.js";
+import type { AllowedProviderId, ConfigCliOverrides, ModelPoolConfig } from "../config/index.js";
+import { NormalizedProviderError, RouteError, eligibleScoredCandidates, listVirtualRouteModels, routeChat, routeOptionsForModel, scorePolicyCandidates, selectPolicyCandidates } from "../core/index.js";
+import type { NormalizedChatRequest, PrivacyClass, ProviderAdapter, ScoredRouteCandidate } from "../core/index.js";
 import { SQLiteLedgerStore } from "../ledger/index.js";
+import type { RouteHealthRow, UsageSummary } from "../ledger/index.js";
 import { gatewayError } from "../server/errors.js";
 import { startGatewayServer } from "../server/http.js";
 import { errorResponse, toOpenAIModels } from "../server/openai.js";
@@ -51,17 +52,31 @@ export async function runCli(argv: readonly string[], io: { readonly cwd?: strin
   const loaded = await loadConfig({ cwd, env, cli });
 
   if (command === "status" || command === "doctor") {
-    return {
-      exitCode: 0,
-      output: json({
-        ok: true,
-        command,
-        configPath: loaded.configPath,
-        usedConfigFile: loaded.usedConfigFile,
-        defaultProfile: loaded.config.routing.defaultProfile,
-        providers: Object.fromEntries(Object.entries(loaded.config.providers).map(([providerId, provider]) => [providerId, { enabled: provider.enabled }])),
-      }),
+    const ledger = await SQLiteLedgerStore.open({ path: loaded.config.ledgerPath, cwd, env });
+    const health = ledger.getRouteHealth();
+    const now = new Date();
+    const probe = command === "doctor" ? await doctorProbe(parsed.flags.has("probe"), loaded.config) : undefined;
+    const body = {
+      ok: true,
+      command,
+      configPath: loaded.configPath,
+      usedConfigFile: loaded.usedConfigFile,
+      defaultProfile: loaded.config.routing.defaultProfile,
+      providers: Object.fromEntries(Object.entries(loaded.config.providers).map(([providerId, provider]) => [providerId, { enabled: provider.enabled }])),
+      routes: Object.fromEntries(listVirtualRouteModels(loaded.config).map((model) => [model.id, { available: true }])),
+      health,
+      cooldowns: activeCooldowns(health, now),
+      probe,
     };
+    await ledger.close();
+    return { exitCode: 0, output: parsed.flags.has("pretty") ? prettyStatus(body) : json(body) };
+  }
+
+  if (command === "usage") {
+    const ledger = await SQLiteLedgerStore.open({ path: loaded.config.ledgerPath, cwd, env });
+    const body = ledger.getUsageSummary();
+    await ledger.close();
+    return { exitCode: 0, output: parsed.flags.has("pretty") ? prettyUsage(body) : json(body) };
   }
 
   if (command === "models") {
@@ -96,13 +111,31 @@ export async function runCli(argv: readonly string[], io: { readonly cwd?: strin
 
   if (command === "route" && parsed.subcommand === "explain") {
     const model = parsed.options.model ?? loaded.config.profiles[loaded.config.routing.defaultProfile]?.model;
-    const selection = selectPolicyCandidates({
-      config: loaded.config,
-      ...modelRouteOptions(model),
-      privacy: parsePrivacy(parsed.options.privacy) ?? loaded.config.privacy.sensitivity,
-      requiredCapabilities: ["chat"],
-    });
-    return { exitCode: 0, output: json(selection) };
+    const routeOptions = routeOptionsForModel(model);
+    const ledger = await SQLiteLedgerStore.open({ path: loaded.config.ledgerPath, cwd, env });
+    try {
+      const privacy = parsePrivacy(parsed.options.privacy) ?? loaded.config.privacy.sensitivity;
+      const selection = selectPolicyCandidates({
+        config: loaded.config,
+        ...routeOptions,
+        ...(routeOptions.routeGroup ? { profileBehavior: routeOptions.routeGroup } : {}),
+        privacy,
+        requiredCapabilities: ["chat"],
+      });
+      const candidates = scorePolicyCandidates(selection.candidates, {
+        routeGroup: routeOptions.routeGroup ?? "free",
+        routeHealth: ledger.getRouteHealth(),
+        privacy: selection.privacy,
+      });
+      return { exitCode: 0, output: json({
+        ...selection,
+        candidates: toPolicyExplainCandidates(candidates),
+        eligibleCandidates: toPolicyExplainCandidates(eligibleScoredCandidates(candidates)),
+        blockedCandidates: toPolicyExplainCandidates(candidates.filter((candidate) => !candidate.eligible)),
+      }) };
+    } finally {
+      await ledger.close();
+    }
   }
 
   if (command === "run") {
@@ -132,7 +165,7 @@ export async function runCli(argv: readonly string[], io: { readonly cwd?: strin
         request,
         ledger,
         requiredCapabilities: ["chat"],
-        ...modelRouteOptions(model),
+        ...routeOptionsForModel(model),
         ...(privacy ? { privacy } : {}),
       });
       return { exitCode: 0, output: json({ response: result.response, route: result.explain }) };
@@ -213,12 +246,97 @@ function cliOverrides(parsed: ParsedArgs): ConfigCliOverrides {
   };
 }
 
-function modelRouteOptions(model: string | undefined) {
-  if (!model || model.startsWith("modelpool/")) {
-    return { exactModel: false } as const;
+type DoctorProbeResult = {
+  readonly provider: AllowedProviderId;
+  readonly model: string;
+  readonly ok: boolean;
+  readonly latencyMs: number;
+  readonly errorCode?: string;
+  readonly message?: string;
+};
+
+type DoctorProbe = {
+  readonly enabled: boolean;
+  readonly defaultEnabled: false;
+  readonly quotaNotice: string;
+  readonly results: readonly DoctorProbeResult[];
+};
+
+const probePrompt = "Reply with exactly: ok";
+const probeQuotaNotice = "Active probes are opt-in and can consume provider quota.";
+
+async function doctorProbe(enabled: boolean, config: ModelPoolConfig): Promise<DoctorProbe> {
+  if (!enabled) {
+    return {
+      enabled: false,
+      defaultEnabled: false,
+      quotaNotice: probeQuotaNotice,
+      results: [],
+    };
   }
 
-  return { requestedModel: model, exactModel: true } as const;
+  const providers = createConfiguredProviders(config);
+  const results: DoctorProbeResult[] = [];
+
+  for (const providerId of ["opencode", "groq", "ollama"] as const) {
+    const providerConfig = config.providers[providerId];
+    const provider = providers[providerId];
+    const model = providerConfig?.models[0] ?? config.modelRegistry.find((entry) => entry.provider === providerId)?.id;
+    if (!providerConfig?.enabled || !provider || !model) {
+      continue;
+    }
+
+    results.push(await runProviderProbe(providerId, provider, model));
+  }
+
+  return {
+    enabled: true,
+    defaultEnabled: false,
+    quotaNotice: probeQuotaNotice,
+    results,
+  };
+}
+
+async function runProviderProbe(providerId: AllowedProviderId, provider: ProviderAdapter, model: string): Promise<DoctorProbeResult> {
+  const startedAt = Date.now();
+  const request: NormalizedChatRequest = {
+    model,
+    messages: [{ role: "user", content: probePrompt }],
+    stream: false,
+    maxOutputTokens: 4,
+  };
+
+  try {
+    const response = await provider.chat(request);
+    return {
+      provider: providerId,
+      model,
+      ok: response.message.content.trim().toLowerCase() === "ok" || response.message.content.length > 0,
+      latencyMs: elapsedMs(startedAt),
+    };
+  } catch (error) {
+    const normalized = error instanceof NormalizedProviderError
+      ? error
+      : new NormalizedProviderError({
+        providerId,
+        code: "UNKNOWN",
+        message: error instanceof Error ? error.message : "Probe failed",
+        retryable: false,
+        cause: error,
+      });
+    return {
+      provider: providerId,
+      model,
+      ok: false,
+      latencyMs: elapsedMs(startedAt),
+      errorCode: normalized.code,
+      message: normalized.message,
+    };
+  }
+}
+
+function elapsedMs(startedAt: number) {
+  return Math.max(0, Date.now() - startedAt);
 }
 
 function routeErrorToProviderError(error: unknown) {
@@ -249,6 +367,45 @@ function json(value: unknown) {
   return `${JSON.stringify(value, null, 2)}\n`;
 }
 
+function toPolicyExplainCandidates(candidates: readonly ScoredRouteCandidate[]) {
+  return candidates.map((candidate) => ({
+    providerId: candidate.providerId,
+    ...(candidate.modelId ? { modelId: candidate.modelId } : {}),
+    eligible: candidate.eligible,
+    blockReasons: candidate.reasons,
+    reasons: candidate.reasons,
+    score: candidate.score,
+    sourceIndex: candidate.sourceIndex,
+  }));
+}
+
+function prettyStatus(value: { readonly command: string; readonly routes: Readonly<Record<string, { readonly available: boolean }>>; readonly health: readonly RouteHealthRow[] }) {
+  return [
+    `ModelPool ${value.command}`,
+    `Routes: ${Object.keys(value.routes).join(", ")}`,
+    `Health rows: ${value.health.length}`,
+  ].join("\n") + "\n";
+}
+
+function prettyUsage(value: UsageSummary) {
+  return [
+    `Requests: ${value.requestsTotal} in ${value.windowHours}h`,
+    `Failures: ${value.failuresTotal}`,
+    `Cooldowns: ${value.cooldownsTotal}`,
+  ].join("\n") + "\n";
+}
+
+function activeCooldowns(rows: readonly RouteHealthRow[], now: Date) {
+  return rows.filter((row) => {
+    if (!row.cooldown_until) {
+      return false;
+    }
+
+    const cooldownUntil = new Date(row.cooldown_until);
+    return !Number.isNaN(cooldownUntil.getTime()) && cooldownUntil.getTime() > now.getTime();
+  });
+}
+
 function helpText() {
   return [
     "model-pool commands:",
@@ -257,7 +414,8 @@ function helpText() {
     "  run [--model id] [--prompt text] <prompt>",
     "  status",
     "  models",
-    "  doctor",
+    "  doctor [--json] [--pretty] [--probe]",
+    "  usage [--json] [--pretty]",
     "  route explain [--model id] [--privacy public|private|sensitive|secret]",
     "  scan <file>",
   ].join("\n");
